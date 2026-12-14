@@ -14,20 +14,26 @@ export default function StudyPlanPage() {
   const [error, setError] = useState("");
 
   const [newTaskTitle, setNewTaskTitle] = useState("");
-  const [newTaskDate, setNewTaskDate] = useState(() =>
-    new Date().toISOString().slice(0, 10)
-  );
+  const [newTaskDate, setNewTaskDate] = useState("");
   const [newTaskMod, setNewTaskMod] = useState("");
   const [examDateInput, setExamDateInput] = useState("");
   const [savingExam, setSavingExam] = useState(false);
 
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const [todayIso, setTodayIso] = useState("");
+  useEffect(() => {
+    const iso = new Date().toISOString().slice(0, 10);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTodayIso(iso);
+    setNewTaskDate((prev) => prev || iso);
+  }, []);
+
   const subjectById = useMemo(
     () => new Map(subjects.map((s) => [s.id, s])),
     [subjects]
   );
 
   const fetchPlanData = useCallback(async () => {
+    if (!todayIso) return null;
     const supabase = createClient();
     const [{ data: taskRows, error: tErr }, { data: examRows, error: eErr }] =
       await Promise.all([
@@ -71,10 +77,11 @@ export default function StudyPlanPage() {
   }, [userId, todayIso]);
 
   useEffect(() => {
+    if (!todayIso) return;
     let active = true;
     fetchPlanData()
       .then((res) => {
-        if (!active) return;
+        if (!active || !res) return;
         setTasks(res.tasks);
         setExams(res.exams);
         const selExam = res.exams.find((e) => e.subject_id === selectedSubject?.id);
@@ -89,7 +96,7 @@ export default function StudyPlanPage() {
     return () => {
       active = false;
     };
-  }, [fetchPlanData, selectedSubject?.id]);
+  }, [fetchPlanData, selectedSubject?.id, todayIso]);
 
   async function handleAddTask(e) {
     e.preventDefault();
@@ -263,11 +270,13 @@ export default function StudyPlanPage() {
           <div className="flex flex-wrap gap-2">
             {exams.map((ex) => {
               const subj = subjectById.get(ex.subject_id);
-              const days = Math.ceil(
-                (new Date(ex.exam_date).setHours(0, 0, 0, 0) -
-                  new Date().setHours(0, 0, 0, 0)) /
-                  (1000 * 60 * 60 * 24)
-              );
+              const days = todayIso
+                ? Math.ceil(
+                    (new Date(`${ex.exam_date}T00:00:00Z`).getTime() -
+                      new Date(`${todayIso}T00:00:00Z`).getTime()) /
+                      (1000 * 60 * 60 * 24)
+                  )
+                : null;
               return (
                 <div
                   key={ex.id}
@@ -277,9 +286,11 @@ export default function StudyPlanPage() {
                     {subj?.code || "Exam"}
                   </span>
                   <span className="text-[var(--muted)]">{ex.exam_date}</span>
-                  <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
-                    {days >= 0 ? `${days}d left` : "Past"}
-                  </span>
+                  {days !== null && (
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
+                      {days >= 0 ? `${days}d left` : "Past"}
+                    </span>
+                  )}
                 </div>
               );
             })}

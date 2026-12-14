@@ -62,7 +62,15 @@ function ChatClient() {
               })
             );
           }
-          return { ...m, figures: figs };
+          const rawCitations = Array.isArray(m.citations) ? m.citations : [];
+          const textCitations = rawCitations.filter((c) => c.type !== "diagram");
+          const generatedDiagrams = rawCitations.filter((c) => c.type === "diagram");
+          return {
+            ...m,
+            citations: textCitations,
+            figures: figs,
+            generatedDiagrams,
+          };
         })
       );
       return { mods, chatId: urlChatId, messages: mapped };
@@ -109,6 +117,7 @@ function ChatClient() {
         marks: Number(marks),
         citations: [],
         figures: [],
+        generatedDiagrams: [],
         notFound: false,
       },
     ]);
@@ -196,6 +205,20 @@ function ChatClient() {
               prev.map((m) =>
                 m.id === tempAssistantId
                   ? { ...m, content: (m.content || "") + evt.text }
+                  : m
+              )
+            );
+          } else if (evt.type === "diagram" && evt.diagram) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAssistantId
+                  ? {
+                      ...m,
+                      generatedDiagrams: [
+                        ...(m.generatedDiagrams || []),
+                        evt.diagram,
+                      ],
+                    }
                   : m
               )
             );
@@ -334,9 +357,9 @@ function ChatClient() {
                       <ReactMarkdown>{msg.content || "..."}</ReactMarkdown>
                     </div>
 
-                    {msg.figures?.length > 0 ? (
+                    {(msg.figures?.length > 0 || msg.generatedDiagrams?.length > 0) && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--border)]">
-                        {msg.figures.map((fig) => (
+                        {(msg.figures || []).map((fig) => (
                           <figure
                             key={fig.id}
                             className="rounded-lg bg-[var(--bg)] border border-[var(--border)] p-2.5"
@@ -355,12 +378,27 @@ function ChatClient() {
                             </figcaption>
                           </figure>
                         ))}
+
+                        {(msg.generatedDiagrams || []).map((diag, idx) => (
+                          <figure
+                            key={`diag-${idx}`}
+                            className="rounded-lg bg-[var(--bg)] border border-[var(--border)] p-2.5"
+                          >
+                            {diag.dataUrl && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={diag.dataUrl}
+                                alt={diag.title || "Generated diagram"}
+                                className="w-full max-h-64 object-contain rounded bg-white"
+                              />
+                            )}
+                            <figcaption className="text-xs text-[var(--muted)] mt-2">
+                              {diag.title || "Diagram"} · AI-generated diagram
+                            </figcaption>
+                          </figure>
+                        ))}
                       </div>
-                    ) : msg.content && !streaming ? (
-                      <div className="text-xs text-[var(--muted)] pt-2 border-t border-[var(--border)]">
-                        No diagram for this in the notes.
-                      </div>
-                    ) : null}
+                    )}
                   </>
                 )}
               </div>

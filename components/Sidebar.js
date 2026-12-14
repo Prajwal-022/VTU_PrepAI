@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useApp } from "@/components/AppContext";
 import { Icon } from "@/components/Icons";
 
-const NAV_ITEMS = [
+const STUDENT_NAV_ITEMS = [
   { href: "/chat", label: "Ask AI", icon: "chat" },
   { href: "/analyzer", label: "PYQ Analyzer", icon: "analytics" },
   { href: "/library", label: "PYQ Library", icon: "library" },
@@ -15,8 +15,17 @@ const NAV_ITEMS = [
   { href: "/plan", label: "Study Plan", icon: "calendar" },
 ];
 
-function groupChatsByDate(chats) {
-  const now = new Date();
+const ADMIN_NAV_ITEMS = [
+  { href: "/admin", label: "Admin Content", icon: "shield" },
+  { href: "/analyzer", label: "PYQ Analyzer", icon: "analytics" },
+  { href: "/library", label: "PYQ Library", icon: "library" },
+];
+
+function groupChatsByDate(chats, nowMs) {
+  if (!nowMs) {
+    return chats.length > 0 ? [["Recent", chats]] : [];
+  }
+  const now = new Date(nowMs);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const startOfYesterday = new Date(startOfToday);
   startOfYesterday.setDate(startOfYesterday.getDate() - 1);
@@ -44,22 +53,36 @@ function groupChatsByDate(chats) {
 export function Sidebar({ mobileOpen, onClose }) {
   const pathname = usePathname();
   const { profile, chats, selectedSubject } = useApp();
-  const groupedChats = useMemo(() => groupChatsByDate(chats), [chats]);
+  const [nowMs, setNowMs] = useState(null);
 
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNowMs(Date.now());
+  }, []);
+
+  const groupedChats = useMemo(
+    () => groupChatsByDate(chats, nowMs),
+    [chats, nowMs]
+  );
+
+  const isAdmin = profile?.role === "admin";
+  const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
   const activeScheme = selectedSubject?.scheme || profile?.scheme || "2022";
-  const displayName = profile?.full_name || "Student";
-  const subtitleParts = [
-    profile?.semester ? `Sem ${profile.semester}` : null,
-    profile?.branch || null,
-  ].filter(Boolean);
+  const displayName = profile?.full_name || (isAdmin ? "Admin" : "Student");
+  const subtitleParts = isAdmin
+    ? ["Administrator"]
+    : [
+        profile?.semester ? `Sem ${profile.semester}` : null,
+        profile?.branch || null,
+      ].filter(Boolean);
 
   const content = (
     <div className="flex flex-col justify-between h-full p-4 bg-[var(--surface)] border-r border-[var(--border)]">
-      {/* Top: Brand + New Chat + Primary Nav */}
+      {/* Top: Brand + Primary CTA + Primary Nav */}
       <div className="flex flex-col gap-4 shrink-0">
         <div className="flex items-center justify-between px-1 pt-0.5">
           <Link
-            href="/home"
+            href={isAdmin ? "/admin" : "/home"}
             onClick={onClose}
             className="flex items-center gap-2.5 min-w-0"
           >
@@ -71,7 +94,7 @@ export function Sidebar({ mobileOpen, onClose }) {
                 VTU Study Coach
               </div>
               <div className="text-[11px] font-medium text-[var(--muted)]">
-                {activeScheme} Scheme
+                {isAdmin ? "Admin Console" : `${activeScheme} Scheme`}
               </div>
             </div>
           </Link>
@@ -85,17 +108,19 @@ export function Sidebar({ mobileOpen, onClose }) {
           </button>
         </div>
 
-        <Link
-          href="/home"
-          onClick={onClose}
-          className="w-full flex items-center justify-center gap-2 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white transition-colors duration-150 rounded-lg py-2.5 px-4 text-sm font-medium"
-        >
-          <Icon name="plus" className="w-[18px] h-[18px]" />
-          <span>New chat</span>
-        </Link>
+        {!isAdmin && (
+          <Link
+            href="/home"
+            onClick={onClose}
+            className="w-full flex items-center justify-center gap-2 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white transition-colors duration-150 rounded-lg py-2.5 px-4 text-sm font-medium"
+          >
+            <Icon name="plus" className="w-[18px] h-[18px]" />
+            <span>New chat</span>
+          </Link>
+        )}
 
         <nav aria-label="Main Navigation" className="flex flex-col gap-1">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
             return (
               <Link
@@ -113,27 +138,16 @@ export function Sidebar({ mobileOpen, onClose }) {
               </Link>
             );
           })}
-
-          {profile?.role === "admin" && (
-            <Link
-              href="/admin"
-              onClick={onClose}
-              className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors duration-150 ${
-                pathname.startsWith("/admin")
-                  ? "bg-[var(--surface-elevated)] text-[var(--accent)] border border-[var(--border)]"
-                  : "text-[var(--muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] border border-transparent"
-              }`}
-            >
-              <Icon name="shield" className="w-[18px] h-[18px] shrink-0" />
-              <span>Admin</span>
-            </Link>
-          )}
         </nav>
       </div>
 
-      {/* Middle: Recent Chats Grouped by Date */}
+      {/* Middle: Recent Chats Grouped by Date (Students only) */}
       <div className="flex-1 overflow-y-auto sidebar-scroll my-4 pr-1 border-t border-[var(--border)] pt-4">
-        {groupedChats.length === 0 ? (
+        {isAdmin ? (
+          <div className="px-2 text-xs text-[var(--muted)] leading-relaxed">
+            Upload notes PDFs to auto-index RAG chunks, crop diagrams, and generate AI YouTube topic links for students.
+          </div>
+        ) : groupedChats.length === 0 ? (
           <div className="px-2 text-xs text-[var(--muted)]">
             No recent chats yet. Start a question to save your study history.
           </div>

@@ -26,7 +26,12 @@ export function HomeClient() {
   const subjectId = selectedSubject?.id || null;
 
   useEffect(() => {
-    if (profile && profile.onboarding_completed === false) {
+    if (!profile) return;
+    if (profile.role === "admin") {
+      router.replace("/admin");
+      return;
+    }
+    if (profile.onboarding_completed === false) {
       router.replace("/onboarding");
     }
   }, [profile, router]);

@@ -5,6 +5,7 @@ import {
   checkAndIncrementQuota,
   checkStudentChatQuota,
   embedTexts,
+  generateDiagramImage,
   streamChatAnswer,
 } from "@/lib/gemini";
 
@@ -129,15 +130,45 @@ export async function POST(request) {
     });
 
     if (embedQuota.allowed) {
-      const [queryVec] = await embedTexts([cleanQuestion]);
-      const { data: rpcChunks } = await supabase.rpc("match_note_chunks", {
-        query_embedding: JSON.stringify(queryVec),
-        filter_subject_id: subjectId,
-        filter_module_number: moduleNumber ? Number(moduleNumber) : null,
-        match_threshold: 0.42,
-        match_count: 6,
-      });
-      matchedChunks = rpcChunks || [];
+      try {
+        const [queryVec] = await embedTexts([cleanQuestion]);
+        const { data: rpcChunks } = await supabase.rpc("match_note_chunks", {
+          query_embedding: JSON.stringify(queryVec),
+          filter_subject_id: subjectId,
+          filter_module_number: moduleNumber ? Number(moduleNumber) : null,
+          match_threshold: 0.30,
+          match_count: 6,
+        });
+        matchedChunks = rpcChunks || [];
+      } catch (embErr) {
+        console.warn("Vector retrieval warning:", embErr?.message);
+      }
+    }
+
+    // Keyword fallback in case of short queries or minor typos
+    if (matchedChunks.length === 0) {
+      const stopWords = new Set(["what", "when", "where", "which", "with", "from", "that", "this", "explain", "explian", "define", "diagram", "draw", "notes", "about", "marks"]);
+      const keywords = cleanQuestion
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 4 && !stopWords.has(w))
+        .slice(0, 4);
+
+      if (keywords.length > 0) {
+        let kwQuery = supabase
+          .from("note_chunks")
+          .select("id, resource_id, subject_id, module_number, page_number, content")
+          .eq("subject_id", subjectId)
+          .or(keywords.map((kw) => `content.ilike.%${kw}%`).join(","))
+          .limit(6);
+
+        if (moduleNumber) {
+          kwQuery = kwQuery.eq("module_number", Number(moduleNumber));
+        }
+
+        const { data: kwRows } = await kwQuery;
+        matchedChunks = kwRows || [];
+      }
     }
 
     // Find matching cropped figures from notes
@@ -265,7 +296,7 @@ export async function POST(request) {
             `1. Answer ONLY using the provided retrieved note chunks below. Do NOT use outside knowledge.`,
             `2. Cite sources inline as "(Module N notes, p. P)".`,
             `3. If the chunks do not actually answer the question, reply strictly: "Not found in your notes."`,
-            `4. NEVER generate diagrams, flowcharts, mermaid code blocks, or ASCII art.`,
+            `4. Do NOT output ASCII art or raw SVG code in text (a visual diagram image is attached separately when needed).`,
             `5. ${marksGuidance(marks)}`,
             styleNote,
           ].join("\n")
@@ -274,10 +305,15 @@ export async function POST(request) {
             `Syllabus:\n${syllabusSummary}`,
             `CRITICAL RULES:`,
             `1. Stay strictly within the VTU syllabus of ${subject.code} (${subject.name}). If the question is completely unrelated to this subject or VTU engineering syllabus, politely decline and ask the student to switch subjects or ask a syllabus question.`,
-            `2. NEVER generate diagrams, flowcharts, mermaid code blocks, or ASCII art. Refer to notes diagrams only if attached.`,
+            `2. Do NOT output ASCII art or raw SVG code in text (a visual diagram image is attached separately when needed).`,
             `3. ${marksGuidance(marks)}`,
             styleNote,
           ].join("\n");
+
+    const wantsDiagram =
+      /\b(diagram|figure|architecture|flowchart|flow\s*chart|block\s*diagram|sketch|draw|image|illustrate|tree|graph)\b/i.test(
+        cleanQuestion
+      ) || Number(marks) >= 5;
 
     const contextPayload =
       mode === "notes"
@@ -322,6 +358,47 @@ export async function POST(request) {
             }
           }
 
+          let generatedDiagram = null;
+          const isNotFoundReply =
+            mode === "notes" && /^not found in your notes/i.test(fullText.trim());
+
+          if (!isNotFoundReply && (wantsDiagram || figuresWithUrls.length === 0)) {
+            try {
+              generatedDiagram = await generateDiagramImage({
+                question: cleanQuestion,
+                subjectCode: subject.code,
+                subjectName: subject.name,
+                notesContext:
+                  mode === "notes"
+                    ? matchedChunks.map((c) => c.content).join("\n")
+                    : "",
+              });
+              if (generatedDiagram) {
+                controller.enqueue(
+                  encoder.encode(
+                    JSON.stringify({ type: "diagram", diagram: generatedDiagram }) +
+                      "\n"
+                  )
+                );
+              }
+            } catch (diagErr) {
+              console.warn("Diagram generation warning:", diagErr?.message);
+            }
+          }
+
+          const persistedMeta = [
+            ...(mode === "notes" ? uniqueCitations : []),
+            ...(generatedDiagram
+              ? [
+                  {
+                    type: "diagram",
+                    title: generatedDiagram.title,
+                    dataUrl: generatedDiagram.dataUrl,
+                  },
+                ]
+              : []),
+          ];
+
           await supabase.from("messages").insert({
             chat_id: activeChatId,
             user_id: user.id,
@@ -330,7 +407,7 @@ export async function POST(request) {
             mode,
             marks: Number(marks),
             module_number: moduleNumber ? Number(moduleNumber) : null,
-            citations: mode === "notes" ? uniqueCitations : [],
+            citations: persistedMeta,
             figure_ids: figuresWithUrls.map((f) => f.id),
           });
 

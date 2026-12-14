@@ -3,7 +3,59 @@
 import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useApp } from "@/components/AppContext";
-import { cropPdfPageRegion, getPdfPageCount } from "@/lib/pdfNotesClient";
+import {
+  cropPdfPageRegion,
+  extractPdfPagesText,
+  getPdfPageCount,
+} from "@/lib/pdfNotesClient";
+
+function PdfFilePicker({ file, onChange, disabled, label = "Choose PDF file (max 20 MB)" }) {
+  return (
+    <div className="flex items-center gap-2 min-w-0">
+      <label
+        className={`flex-1 min-w-0 flex items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border)] hover:border-[var(--accent)] bg-[var(--bg)] px-3 py-2 text-xs transition-colors ${
+          disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"
+        }`}
+      >
+        <input
+          type="file"
+          accept="application/pdf"
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.files?.[0] || null)}
+          className="hidden"
+        />
+        <span className="flex items-center gap-2 min-w-0">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            className="w-4 h-4 text-[var(--accent)] shrink-0"
+          >
+            <path d="M12 16V4m0 0-4 4m4-4 4 4" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className={`truncate ${file ? "text-[var(--text)] font-medium" : "text-[var(--muted)]"}`}>
+            {file ? file.name : label}
+          </span>
+        </span>
+        <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[11px] text-[var(--text)] shrink-0">
+          {file ? `${(file.size / (1024 * 1024)).toFixed(2)} MB` : "Browse"}
+        </span>
+      </label>
+      {file && !disabled && (
+        <button
+          type="button"
+          onClick={() => onChange(null)}
+          aria-label="Clear selected file"
+          className="px-2 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--muted)] hover:text-red-400 cursor-pointer shrink-0"
+        >
+          Clear
+        </button>
+      )}
+    </div>
+  );
+}
 
 export default function AdminPage() {
   const { userId, profile, selectedSubject, refreshSubjects } = useApp();
@@ -41,10 +93,6 @@ export default function AdminPage() {
   const [linkTitle, setLinkTitle] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
   const [linkSource, setLinkSource] = useState("VTU Circle");
-  const [videoMod, setVideoMod] = useState("1");
-  const [videoTitle, setVideoTitle] = useState("");
-  const [videoUrl, setVideoUrl] = useState("");
-  const [videoTopic, setVideoTopic] = useState("");
 
   // Library PDF upload
   const [libTitle, setLibTitle] = useState("");
@@ -259,22 +307,160 @@ export default function AdminPage() {
     }
   }
 
+  async function uploadAdminFile(supabase, bucket, path, fileOrBlob) {
+    const urlRes = await fetch("/api/admin/upload-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bucket, path }),
+    });
+    const urlPayload = await urlRes.json();
+    if (!urlRes.ok) {
+      throw new Error(urlPayload.error || `Could not prepare upload for ${bucket}.`);
+    }
+    const { error: upErr } = await supabase.storage
+      .from(bucket)
+      .uploadToSignedUrl(urlPayload.path, urlPayload.token, fileOrBlob, {
+        contentType: fileOrBlob.type || "application/pdf",
+      });
+    if (upErr) throw upErr;
+    return urlPayload.path;
+  }
+
+  async function indexNotesResource({
+    supabase,
+    resourceId,
+    moduleNumber,
+    storagePath,
+    pdfBytes,
+  }) {
+    const totalPages = await getPdfPageCount(pdfBytes);
+    let totalChunks = 0;
+    let totalFigs = 0;
+    let discoveredTopics = [];
+
+    for (let start = 1; start <= totalPages; start += 5) {
+      const end = Math.min(totalPages, start + 4);
+      setStatusMsg(`Indexing pages ${start}–${end} of ${totalPages}...`);
+
+      const preExtractedPages = await extractPdfPagesText(pdfBytes, start, end);
+
+      const resp = await fetch("/api/index-notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resourceId,
+          subjectId,
+          moduleNumber: Number(moduleNumber),
+          storagePath,
+          pageStart: start,
+          pageEnd: end,
+          preExtractedPages,
+        }),
+      });
+      const payload = await resp.json();
+      if (!resp.ok) throw new Error(payload.error || "Indexing failed.");
+      totalChunks += payload.chunksCreated || 0;
+      if (Array.isArray(payload.topics)) {
+        discoveredTopics = Array.from(
+          new Set([...discoveredTopics, ...payload.topics])
+        );
+      }
+
+      for (let i = 0; i < (payload.figures || []).length; i++) {
+        const fig = payload.figures[i];
+        try {
+          const pngBlob = await cropPdfPageRegion({
+            fileOrArrayBuffer: pdfBytes,
+            pageNumber: fig.page_number,
+            bbox: fig.bbox,
+          });
+          const figRawPath = `${subjectId}/m${moduleNumber}-p${fig.page_number}-${crypto.randomUUID().slice(0, 8)}-${i}.png`;
+          const figPath = await uploadAdminFile(
+            supabase,
+            "note-figures",
+            figRawPath,
+            pngBlob
+          );
+          await supabase.from("figures").insert({
+            resource_id: resourceId,
+            subject_id: subjectId,
+            module_number: Number(moduleNumber),
+            page_number: fig.page_number,
+            caption: fig.caption,
+            bbox: fig.bbox,
+            storage_path: figPath,
+          });
+          totalFigs += 1;
+        } catch {
+          // Continue indexing even if a single figure crop fails
+        }
+      }
+    }
+
+    return { totalPages, totalChunks, totalFigs, discoveredTopics };
+  }
+
+  async function handleReindexNotes(resource) {
+    if (!resource?.storage_path) return;
+    setBusy(true);
+    setErrorMsg("");
+    setStatusMsg(`Clearing previous index & downloading ${resource.title}...`);
+    try {
+      const supabase = createClient();
+      // Remove previous chunks and figures for this resource so re-index doesn't duplicate
+      await Promise.all([
+        supabase.from("note_chunks").delete().eq("resource_id", resource.id),
+        supabase.from("figures").delete().eq("resource_id", resource.id),
+      ]);
+
+      const { data: signed, error: urlErr } = await supabase.storage
+        .from("notes-pdfs")
+        .createSignedUrl(resource.storage_path, 300);
+      if (urlErr || !signed?.signedUrl) {
+        throw new Error(urlErr?.message || "Could not access stored PDF.");
+      }
+      const resp = await fetch(signed.signedUrl);
+      if (!resp.ok) throw new Error("Failed to download stored PDF.");
+      const pdfBytes = await resp.arrayBuffer();
+
+      const stats = await indexNotesResource({
+        supabase,
+        resourceId: resource.id,
+        moduleNumber: resource.module_number || 1,
+        storagePath: resource.storage_path,
+        pdfBytes,
+      });
+
+      await loadSubjectAdminData();
+      setStatusMsg(
+        `Indexed ${stats.totalChunks} chunks, ${stats.discoveredTopics.length} topic(s), and ${stats.totalFigs} figure(s) from ${stats.totalPages} pages.`
+      );
+    } catch (err) {
+      setErrorMsg(err.message || "Failed indexing stored notes.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleUploadAndIndexNotes(e) {
     e.preventDefault();
     if (!subjectId || !notePdfFile) return;
+    if (notePdfFile.size > 20 * 1024 * 1024) {
+      setErrorMsg("Notes PDF must be 20 MB or smaller.");
+      return;
+    }
     setBusy(true);
     setErrorMsg("");
     setStatusMsg("Uploading notes PDF...");
     try {
       const supabase = createClient();
-      const storagePath = `${subjectId}/module-${noteMod}-${Date.now()}.pdf`;
-      const { error: upErr } = await supabase.storage
-        .from("notes-pdfs")
-        .upload(storagePath, notePdfFile, {
-          contentType: "application/pdf",
-          upsert: true,
-        });
-      if (upErr) throw upErr;
+      const rawPath = `${subjectId}/module-${noteMod}-${crypto.randomUUID().slice(0, 8)}.pdf`;
+      const storagePath = await uploadAdminFile(
+        supabase,
+        "notes-pdfs",
+        rawPath,
+        notePdfFile
+      );
 
       const { data: resRow, error: resErr } = await supabase
         .from("resources")
@@ -293,65 +479,19 @@ export default function AdminPage() {
       if (resErr) throw resErr;
 
       const pdfBytes = await notePdfFile.arrayBuffer();
-      const totalPages = await getPdfPageCount(pdfBytes);
-
-      let totalChunks = 0;
-      let totalFigs = 0;
-      for (let start = 1; start <= totalPages; start += 10) {
-        const end = Math.min(totalPages, start + 9);
-        setStatusMsg(`Indexing pages ${start}–${end} of ${totalPages}...`);
-        const resp = await fetch("/api/index-notes", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            resourceId: resRow.id,
-            subjectId,
-            moduleNumber: Number(noteMod),
-            storagePath,
-            pageStart: start,
-            pageEnd: end,
-          }),
-        });
-        const payload = await resp.json();
-        if (!resp.ok) throw new Error(payload.error || "Indexing failed.");
-        totalChunks += payload.chunksCreated || 0;
-
-        // Crop detected figures with pdf.js and upload to note-figures
-        for (let i = 0; i < (payload.figures || []).length; i++) {
-          const fig = payload.figures[i];
-          try {
-            const pngBlob = await cropPdfPageRegion({
-              fileOrArrayBuffer: pdfBytes,
-              pageNumber: fig.page_number,
-              bbox: fig.bbox,
-            });
-            const figPath = `${subjectId}/m${noteMod}-p${fig.page_number}-${Date.now()}-${i}.png`;
-            const { error: fUpErr } = await supabase.storage
-              .from("note-figures")
-              .upload(figPath, pngBlob, { contentType: "image/png" });
-            if (!fUpErr) {
-              await supabase.from("figures").insert({
-                resource_id: resRow.id,
-                subject_id: subjectId,
-                module_number: Number(noteMod),
-                page_number: fig.page_number,
-                caption: fig.caption,
-                bbox: fig.bbox,
-                storage_path: figPath,
-              });
-              totalFigs += 1;
-            }
-          } catch {
-            // Continue indexing even if a single figure crop fails
-          }
-        }
-      }
+      const stats = await indexNotesResource({
+        supabase,
+        resourceId: resRow.id,
+        moduleNumber: Number(noteMod),
+        storagePath,
+        pdfBytes,
+      });
 
       setNoteTitle("");
       setNotePdfFile(null);
       await loadSubjectAdminData();
       setStatusMsg(
-        `Indexed ${totalChunks} chunks and cropped ${totalFigs} figure(s) from ${totalPages} pages.`
+        `Indexed ${stats.totalChunks} chunks, extracted ${stats.discoveredTopics.length} topic(s), and cropped ${stats.totalFigs} figure(s) from ${stats.totalPages} pages.`
       );
     } catch (err) {
       setErrorMsg(err.message || "Failed uploading/indexing notes.");
@@ -389,36 +529,6 @@ export default function AdminPage() {
     }
   }
 
-  async function handleAddVideo(e) {
-    e.preventDefault();
-    if (!subjectId || !videoUrl.trim()) return;
-    setBusy(true);
-    setErrorMsg("");
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.from("resources").insert({
-        subject_id: subjectId,
-        module_number: Number(videoMod),
-        kind: "video",
-        title: videoTitle.trim() || `Module ${videoMod} Video`,
-        url: videoUrl.trim(),
-        topic_tag: videoTopic.trim() || null,
-        scheme: selectedSubject?.scheme || "2022",
-        created_by: userId,
-      });
-      if (error) throw error;
-      setVideoTitle("");
-      setVideoUrl("");
-      setVideoTopic("");
-      await loadSubjectAdminData();
-      setStatusMsg("Reference video added.");
-    } catch (err) {
-      setErrorMsg(err.message || "Could not add video.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleDeleteResource(id) {
     const supabase = createClient();
     await supabase.from("resources").delete().eq("id", id);
@@ -440,11 +550,13 @@ export default function AdminPage() {
           pageNumber: Number(editingFig.page_number),
           bbox: editingFig.bbox,
         });
-        newPath = `${subjectId}/recrop-${Date.now()}.png`;
-        const { error: upErr } = await supabase.storage
-          .from("note-figures")
-          .upload(newPath, pngBlob, { contentType: "image/png" });
-        if (upErr) throw upErr;
+        const figRawPath = `${subjectId}/recrop-${Date.now()}.png`;
+        newPath = await uploadAdminFile(
+          supabase,
+          "note-figures",
+          figRawPath,
+          pngBlob
+        );
       }
 
       const { error } = await supabase
@@ -497,11 +609,13 @@ export default function AdminPage() {
     setErrorMsg("");
     try {
       const supabase = createClient();
-      const storagePath = `${subjectId}/lib-${Date.now()}.pdf`;
-      const { error: upErr } = await supabase.storage
-        .from("library-pdfs")
-        .upload(storagePath, libFile, { contentType: "application/pdf" });
-      if (upErr) throw upErr;
+      const rawLibPath = `${subjectId}/lib-${Date.now()}.pdf`;
+      const storagePath = await uploadAdminFile(
+        supabase,
+        "library-pdfs",
+        rawLibPath,
+        libFile
+      );
 
       const { error } = await supabase.from("resources").insert({
         subject_id: subjectId,
@@ -729,29 +843,66 @@ export default function AdminPage() {
                 placeholder="Notes title (e.g. Module 1 Notes)"
                 className="rounded-lg bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-sm text-[var(--text)]"
               />
-              <input
-                type="file"
-                accept="application/pdf"
-                onChange={(e) => setNotePdfFile(e.target.files?.[0] || null)}
-                className="text-xs text-[var(--muted)]"
+              <PdfFilePicker
+                file={notePdfFile}
+                onChange={setNotePdfFile}
+                disabled={busy}
+                label="Choose Notes PDF (max 20 MB)"
               />
             </div>
-            <button
-              type="submit"
-              disabled={busy || !notePdfFile || !subjectId}
-              className="self-start px-4 py-2 rounded-lg bg-[var(--accent)] text-white text-sm font-medium cursor-pointer disabled:opacity-50"
-            >
-              {busy ? "Processing..." : "Upload, Index & Crop Figures"}
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={busy || !notePdfFile || !subjectId}
+                className="px-4 py-2 rounded-lg bg-[var(--accent)] text-white text-sm font-medium cursor-pointer disabled:opacity-50"
+              >
+                {busy ? "Processing..." : "Upload, Index & Crop Figures"}
+              </button>
+            </div>
+            {statusMsg && (
+              <p className="text-xs text-emerald-300">{statusMsg}</p>
+            )}
+            {errorMsg && (
+              <p className="text-xs text-red-300">{errorMsg}</p>
+            )}
+            {modules.some((m) => (m.topics || []).length > 0) && (
+              <div className="pt-3 border-t border-[var(--border)] flex flex-col gap-2">
+                <div className="text-xs font-medium text-[var(--muted)]">
+                  Topics detected from notes (YouTube searches appear automatically in Notes &amp; Videos):
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {modules.flatMap((m) =>
+                    (m.topics || []).map((topic) => (
+                      <a
+                        key={`${m.module_number}-${topic}`}
+                        href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
+                          `VTU ${selectedSubject?.code || ""} ${topic}`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-full text-xs border border-[var(--border)] bg-[var(--bg)] text-[var(--accent)] hover:underline"
+                      >
+                        M{m.module_number}: {topic} ↗
+                      </a>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
           </form>
 
-          {/* Add External Notes Link + Video Link */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <form
-              onSubmit={handleAddNotesLink}
-              className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 flex flex-col gap-3"
-            >
+          {/* Add External Notes Link */}
+          <form
+            onSubmit={handleAddNotesLink}
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 flex flex-col gap-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-[var(--text)]">Add External Notes Link</h2>
+              <span className="text-xs text-[var(--muted)]">
+                YouTube topic links are auto-generated for students from uploaded notes
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <select
                 value={noteMod}
                 onChange={(e) => setNoteMod(e.target.value)}
@@ -782,59 +933,15 @@ export default function AdminPage() {
                 placeholder="Source name (e.g. VTU Circle)"
                 className="rounded-lg bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-sm text-[var(--text)]"
               />
-              <button
-                type="submit"
-                disabled={busy}
-                className="self-start px-4 py-2 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border)] text-sm text-[var(--text)] cursor-pointer"
-              >
-                Add notes link
-              </button>
-            </form>
-
-            <form
-              onSubmit={handleAddVideo}
-              className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 flex flex-col gap-3"
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="self-start px-4 py-2 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border)] text-sm text-[var(--text)] cursor-pointer"
             >
-              <h2 className="text-base font-semibold text-[var(--text)]">Add Reference Video</h2>
-              <select
-                value={videoMod}
-                onChange={(e) => setVideoMod(e.target.value)}
-                className="rounded-lg bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-sm text-[var(--text)]"
-              >
-                {[1, 2, 3, 4, 5].map((m) => (
-                  <option key={m} value={m}>Module {m}</option>
-                ))}
-              </select>
-              <input
-                required
-                value={videoTitle}
-                onChange={(e) => setVideoTitle(e.target.value)}
-                placeholder="Video title"
-                className="rounded-lg bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-sm text-[var(--text)]"
-              />
-              <input
-                required
-                type="url"
-                value={videoUrl}
-                onChange={(e) => setVideoUrl(e.target.value)}
-                placeholder="https://youtube.com/..."
-                className="rounded-lg bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-sm text-[var(--text)]"
-              />
-              <input
-                value={videoTopic}
-                onChange={(e) => setVideoTopic(e.target.value)}
-                placeholder="Topic or question tag"
-                className="rounded-lg bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-sm text-[var(--text)]"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="self-start px-4 py-2 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border)] text-sm text-[var(--text)] cursor-pointer"
-              >
-                Add video
-              </button>
-            </form>
-          </div>
+              Add notes link
+            </button>
+          </form>
 
           {/* Existing Resources List */}
           <section className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 flex flex-col gap-3">
@@ -849,16 +956,29 @@ export default function AdminPage() {
                 <div>
                   <span className="font-medium text-[var(--text)]">{r.title}</span>{" "}
                   <span className="text-[var(--muted)]">
-                    · {r.kind} · M{r.module_number || "All"} {r.indexed ? "· Indexed ✓" : ""}
+                    · {r.kind} · M{r.module_number || "All"}{" "}
+                    {r.indexed ? "· Indexed ✓" : r.kind === "notes_file" ? "· Not indexed yet" : ""}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteResource(r.id)}
-                  className="text-red-400 hover:underline cursor-pointer"
-                >
-                  Delete
-                </button>
+                <div className="flex items-center gap-3">
+                  {r.kind === "notes_file" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleReindexNotes(r)}
+                      className="text-[var(--accent)] hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      {r.indexed ? "Re-index" : "Index now"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteResource(r.id)}
+                    className="text-red-400 hover:underline cursor-pointer"
+                  >
+                    Delete
+                  </button>
+                </div>
               </div>
             ))}
           </section>
@@ -902,13 +1022,13 @@ export default function AdminPage() {
                     </label>
                   ))}
                 </div>
-                <div className="text-xs text-[var(--muted)]">
-                  Optional: attach the original PDF to re-crop with the updated coordinates:
-                  <input
-                    type="file"
-                    accept="application/pdf"
-                    onChange={(e) => setRecropFile(e.target.files?.[0] || null)}
-                    className="block mt-1"
+                <div className="flex flex-col gap-2 text-xs text-[var(--muted)]">
+                  <span>Optional: attach the original PDF to re-crop with the updated coordinates:</span>
+                  <PdfFilePicker
+                    file={recropFile}
+                    onChange={setRecropFile}
+                    disabled={busy}
+                    label="Choose original PDF to re-crop"
                   />
                 </div>
                 <div className="flex gap-2">
@@ -1039,11 +1159,11 @@ export default function AdminPage() {
                   <option key={m} value={m}>Module {m}</option>
                 ))}
               </select>
-              <input
-                type="file"
-                accept="application/pdf"
-                onChange={(e) => setLibFile(e.target.files?.[0] || null)}
-                className="text-xs text-[var(--muted)]"
+              <PdfFilePicker
+                file={libFile}
+                onChange={setLibFile}
+                disabled={busy}
+                label="Choose Library PDF (max 20 MB)"
               />
             </div>
             <button

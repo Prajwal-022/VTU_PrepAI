@@ -1,10 +1,12 @@
 import { Suspense } from "react";
+import { io } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { AppProvider } from "@/components/AppContext";
 import { AppShell } from "@/components/AppShell";
 
 async function AuthenticatedShell({ children }) {
+  await io();
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key =
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||

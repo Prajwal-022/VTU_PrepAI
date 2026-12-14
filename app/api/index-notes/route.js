@@ -56,27 +56,14 @@ export async function POST(request) {
       moduleNumber,
       storagePath,
       pageStart = 1,
-      pageEnd = 10,
+      pageEnd = 5,
+      preExtractedPages = [],
     } = await request.json();
 
     if (!resourceId || !subjectId || !moduleNumber || !storagePath) {
       return NextResponse.json(
         { error: "Missing resourceId, subjectId, moduleNumber, or storagePath." },
         { status: 400 }
-      );
-    }
-
-    const quota = await checkAndIncrementQuota({
-      userId: user.id,
-      tier: "fast",
-      endpoint: "index-notes",
-      count: 1,
-    });
-
-    if (!quota.allowed) {
-      return NextResponse.json(
-        { error: "Daily fast model quota reached." },
-        { status: 429 }
       );
     }
 
@@ -93,19 +80,48 @@ export async function POST(request) {
     }
 
     const pdfBuffer = Buffer.from(await fileBlob.arrayBuffer());
-    const extracted = await extractNotesBatchWithGemini({
-      pdfBuffer,
-      pageStart: Number(pageStart),
-      pageEnd: Number(pageEnd),
+    let extracted = { topics: [], pages: [] };
+
+    const quota = await checkAndIncrementQuota({
+      userId: user.id,
+      tier: "fast",
+      endpoint: "index-notes",
+      count: 1,
     });
 
-    const pages = Array.isArray(extracted?.pages) ? extracted.pages : [];
+    if (quota.allowed) {
+      try {
+        extracted = await extractNotesBatchWithGemini({
+          pdfBuffer,
+          pageStart: Number(pageStart),
+          pageEnd: Number(pageEnd),
+        });
+      } catch (gemErr) {
+        console.warn("Gemini PDF extraction failed, using pdf.js text fallback:", gemErr?.message);
+      }
+    }
+
+    const preMap = new Map(
+      (Array.isArray(preExtractedPages) ? preExtractedPages : []).map((p) => [
+        Number(p.page_number),
+        String(p.text || "").trim(),
+      ])
+    );
+
+    const gemPages = Array.isArray(extracted?.pages) ? extracted.pages : [];
+    const gemMap = new Map(gemPages.map((p) => [Number(p.page_number), p]));
+
+    const allPageNumbers = Array.from(
+      new Set([...preMap.keys(), ...gemMap.keys()])
+    ).sort((a, b) => a - b);
+
     const chunkRecords = [];
     const detectedFigures = [];
 
-    for (const p of pages) {
-      const pNum = Number(p.page_number);
-      const chunks = chunkPageText(p.text);
+    for (const pNum of allPageNumbers) {
+      const gp = gemMap.get(pNum);
+      const text = (gp?.text && gp.text.trim().length > 20 ? gp.text : preMap.get(pNum)) || "";
+      const chunks = chunkPageText(text);
       for (const content of chunks) {
         chunkRecords.push({
           resource_id: resourceId,
@@ -116,12 +132,24 @@ export async function POST(request) {
         });
       }
 
-      for (const fig of p.figures || []) {
+      for (const fig of gp?.figures || []) {
         if (fig?.bbox && fig?.caption) {
+          const rx = Number(fig.bbox.x ?? 0);
+          const ry = Number(fig.bbox.y ?? 0);
+          const rw = Number(fig.bbox.width ?? 0);
+          const rh = Number(fig.bbox.height ?? 0);
+          const isThousand =
+            rx > 100 || ry > 100 || rw > 100 || rh > 100 || rx + rw > 105 || ry + rh > 105;
+          const factor = isThousand ? 10 : 1;
           detectedFigures.push({
             page_number: pNum,
             caption: String(fig.caption).trim(),
-            bbox: fig.bbox,
+            bbox: {
+              x: Number((rx / factor).toFixed(1)),
+              y: Number((ry / factor).toFixed(1)),
+              width: Number((rw / factor).toFixed(1)),
+              height: Number((rh / factor).toFixed(1)),
+            },
           });
         }
       }
@@ -160,9 +188,39 @@ export async function POST(request) {
       .update({ indexed: true })
       .eq("id", resourceId);
 
+    // Merge extracted topics into public.modules so Notes & Videos can auto-generate topic YouTube searches
+    const extractedTopics = Array.isArray(extracted?.topics)
+      ? extracted.topics.map((t) => String(t || "").trim()).filter(Boolean)
+      : [];
+
+    let mergedTopics = extractedTopics;
+    if (extractedTopics.length > 0) {
+      const { data: existingMod } = await admin
+        .from("modules")
+        .select("id, title, topics")
+        .eq("subject_id", subjectId)
+        .eq("module_number", Number(moduleNumber))
+        .maybeSingle();
+
+      mergedTopics = Array.from(
+        new Set([...(existingMod?.topics || []), ...extractedTopics])
+      );
+
+      await admin.from("modules").upsert(
+        {
+          subject_id: subjectId,
+          module_number: Number(moduleNumber),
+          title: existingMod?.title || `Module ${moduleNumber}`,
+          topics: mergedTopics,
+        },
+        { onConflict: "subject_id,module_number" }
+      );
+    }
+
     return NextResponse.json({
       chunksCreated: chunkRecords.length,
       figures: detectedFigures,
+      topics: mergedTopics,
     });
   } catch (err) {
     console.error("Index notes error:", err);

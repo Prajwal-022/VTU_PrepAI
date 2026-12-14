@@ -198,7 +198,51 @@ export default function ResourcesPage() {
                   <div className="text-xs font-medium text-[var(--muted)] uppercase tracking-wider">
                     Reference Videos
                   </div>
-                  {modVideos.length === 0 ? (
+                  {modVideos.map((vid) => (
+                    <a
+                      key={vid.id}
+                      href={vid.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--border-hover)] px-3 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm text-[var(--text)] font-medium truncate">
+                          {vid.title}
+                        </div>
+                        {vid.topic_tag && (
+                          <div className="text-[11px] text-[var(--muted)]">
+                            Topic: {vid.topic_tag}
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-xs text-[var(--accent)] shrink-0">Watch ↗</span>
+                    </a>
+                  ))}
+
+                  {(modInfo?.topics || []).length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      <div className="text-[11px] text-[var(--muted)]">
+                        AI-generated YouTube links from Module {modNum} notes topics:
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {modInfo.topics.map((topic) => (
+                          <a
+                            key={topic}
+                            href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
+                              `VTU ${selectedSubject?.code || ""} ${topic}`
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]/60 text-xs text-[var(--accent)] transition-colors"
+                          >
+                            <span>▶ {topic}</span>
+                            <span>↗</span>
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  ) : modVideos.length === 0 ? (
                     <div className="rounded-lg bg-[var(--bg)] border border-[var(--border)] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
                       <span>No video added yet</span>
                       <a
@@ -210,29 +254,7 @@ export default function ResourcesPage() {
                         Search on YouTube ↗
                       </a>
                     </div>
-                  ) : (
-                    modVideos.map((vid) => (
-                      <a
-                        key={vid.id}
-                        href={vid.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="rounded-lg bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--border-hover)] px-3 py-2.5 flex items-center justify-between gap-2 transition-colors"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-sm text-[var(--text)] font-medium truncate">
-                            {vid.title}
-                          </div>
-                          {vid.topic_tag && (
-                            <div className="text-[11px] text-[var(--muted)]">
-                              Topic: {vid.topic_tag}
-                            </div>
-                          )}
-                        </div>
-                        <span className="text-xs text-[var(--accent)] shrink-0">Watch ↗</span>
-                      </a>
-                    ))
-                  )}
+                  ) : null}
                 </div>
               </section>
             );

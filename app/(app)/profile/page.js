@@ -55,12 +55,18 @@ export default function ProfilePage() {
     }
   }
 
+  const isAdmin = profile?.role === "admin";
+
   return (
     <main className="flex-1 w-full max-w-[768px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
       <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-[var(--text)]">Student Profile</h1>
+        <h1 className="text-2xl font-semibold text-[var(--text)]">
+          {isAdmin ? "Admin Profile" : "Student Profile"}
+        </h1>
         <p className="text-sm text-[var(--muted)] mt-1">
-          Manage your VTU study profile, theme, and session.
+          {isAdmin
+            ? "Manage your administrator account, theme, and session."
+            : "Manage your VTU study profile, theme, and session."}
         </p>
       </div>
 
@@ -121,55 +127,57 @@ export default function ProfilePage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label htmlFor="scheme" className="block text-xs font-medium text-[var(--muted)] mb-1.5">
-                Scheme
-              </label>
-              <select
-                id="scheme"
-                value={scheme}
-                onChange={(e) => setScheme(e.target.value)}
-                className="w-full rounded-lg bg-[var(--bg)] border border-[var(--border)] focus:border-[var(--accent)] px-3 py-2 text-sm text-[var(--text)] outline-none"
-              >
-                <option value="2022">2022 Scheme</option>
-                <option value="2025">2025 Scheme</option>
-              </select>
-            </div>
+          {!isAdmin && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="scheme" className="block text-xs font-medium text-[var(--muted)] mb-1.5">
+                  Scheme
+                </label>
+                <select
+                  id="scheme"
+                  value={scheme}
+                  onChange={(e) => setScheme(e.target.value)}
+                  className="w-full rounded-lg bg-[var(--bg)] border border-[var(--border)] focus:border-[var(--accent)] px-3 py-2 text-sm text-[var(--text)] outline-none"
+                >
+                  <option value="2022">2022 Scheme</option>
+                  <option value="2025">2025 Scheme</option>
+                </select>
+              </div>
 
-            <div>
-              <label htmlFor="branch" className="block text-xs font-medium text-[var(--muted)] mb-1.5">
-                Branch
-              </label>
-              <input
-                id="branch"
-                type="text"
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-                placeholder="CSE"
-                className="w-full rounded-lg bg-[var(--bg)] border border-[var(--border)] focus:border-[var(--accent)] px-3 py-2 text-sm text-[var(--text)] outline-none"
-              />
-            </div>
+              <div>
+                <label htmlFor="branch" className="block text-xs font-medium text-[var(--muted)] mb-1.5">
+                  Branch
+                </label>
+                <input
+                  id="branch"
+                  type="text"
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  placeholder="CSE"
+                  className="w-full rounded-lg bg-[var(--bg)] border border-[var(--border)] focus:border-[var(--accent)] px-3 py-2 text-sm text-[var(--text)] outline-none"
+                />
+              </div>
 
-            <div>
-              <label htmlFor="semester" className="block text-xs font-medium text-[var(--muted)] mb-1.5">
-                Semester
-              </label>
-              <select
-                id="semester"
-                value={semester}
-                onChange={(e) => setSemester(e.target.value)}
-                className="w-full rounded-lg bg-[var(--bg)] border border-[var(--border)] focus:border-[var(--accent)] px-3 py-2 text-sm text-[var(--text)] outline-none"
-              >
-                <option value="">Not set</option>
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
-                  <option key={sem} value={sem}>
-                    Semester {sem}
-                  </option>
-                ))}
-              </select>
+              <div>
+                <label htmlFor="semester" className="block text-xs font-medium text-[var(--muted)] mb-1.5">
+                  Semester
+                </label>
+                <select
+                  id="semester"
+                  value={semester}
+                  onChange={(e) => setSemester(e.target.value)}
+                  className="w-full rounded-lg bg-[var(--bg)] border border-[var(--border)] focus:border-[var(--accent)] px-3 py-2 text-sm text-[var(--text)] outline-none"
+                >
+                  <option value="">Not set</option>
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
+                    <option key={sem} value={sem}>
+                      Semester {sem}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
             <button
@@ -192,13 +200,15 @@ export default function ProfilePage() {
         </form>
 
         {/* Sign Out & Onboarding */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <Link
-            href="/onboarding"
-            className="px-4 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-hover)] text-sm font-medium text-[var(--text)] transition-colors"
-          >
-            Edit study onboarding
-          </Link>
+        <div className={`flex flex-wrap items-center gap-3 ${isAdmin ? "justify-end" : "justify-between"}`}>
+          {!isAdmin && (
+            <Link
+              href="/onboarding"
+              className="px-4 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-hover)] text-sm font-medium text-[var(--text)] transition-colors"
+            >
+              Edit study onboarding
+            </Link>
+          )}
           <form action="/auth/signout" method="post">
             <button
               type="submit"
