@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import {
   checkAndIncrementQuota,
   extractPyqFromPdf,
+  isLiteModel,
 } from "@/lib/gemini";
 import {
   assignModuleForQuestion,
@@ -266,7 +267,7 @@ export async function POST(request) {
       reusedCache: false,
       validation,
       modelUsed: extraction.modelUsed,
-      lowerConfidence: useFastModel,
+      lowerConfidence: Boolean(useFastModel || isLiteModel(extraction.modelUsed)),
     });
   } catch (err) {
     console.error("Extract route error:", err);

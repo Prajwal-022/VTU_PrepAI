@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import {
   checkAndIncrementQuota,
   groupQuestionsWithGemini,
+  isLiteModel,
 } from "@/lib/gemini";
 import {
   buildReportData,
@@ -163,7 +164,7 @@ export async function POST(request) {
         groups_json: groupsWithIds,
         is_published: false,
         model_used: grouped.modelUsed,
-        lower_confidence: Boolean(useFastModel),
+        lower_confidence: Boolean(useFastModel || isLiteModel(grouped.modelUsed)),
       })
       .select("*")
       .single();

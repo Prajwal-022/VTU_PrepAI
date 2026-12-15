@@ -194,7 +194,7 @@ export default function AnalyzerPage() {
           );
           setQuotaPrompt({
             message:
-              "Daily accurate model quota (~20 requests/day) is used up. You can resume tomorrow or continue now using the fast model (marked Lower confidence).",
+              "Daily accurate model quota is used up across fallback models. You can resume tomorrow or continue now using the fast model (marked Lower confidence).",
           });
           setRunning(false);
           return;

@@ -18,6 +18,13 @@ import {
   seeNeededForGrade,
 } from "../lib/vtu.js";
 import { buildStudyPlanIcs } from "../lib/ics.js";
+import {
+  DEFAULT_ACCURATE_FALLBACKS,
+  DEFAULT_MODEL_ACCURATE,
+  buildModelChain,
+  executeWithModelFallback,
+  isLiteModel,
+} from "../lib/geminiModels.js";
 
 test("parseQuestionNumber and standard 100-mark module assignment", () => {
   assert.equal(parseQuestionNumber("Q1a"), 1);
@@ -187,4 +194,81 @@ test("ICS calendar export generates VCALENDAR with VALARM", () => {
   assert.match(ics, /BEGIN:VALARM/);
   assert.match(ics, /SUMMARY:Revise AVL/);
   assert.match(ics, /SUMMARY:VTU Exam: BCS401 BCS401 SEE/);
+});
+
+test("buildModelChain builds deduplicated free-tier fallback chains", () => {
+  const chain = buildModelChain({
+    primaryEnv: "gemini-3.8-flash",
+    fallbacksEnv: "gemini-4-hydrogen, gemini-3.8-flash, gemini-3.6-flash",
+    defaultPrimary: DEFAULT_MODEL_ACCURATE,
+    defaultFallbacks: DEFAULT_ACCURATE_FALLBACKS,
+  });
+  assert.deepEqual(chain, ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash"]);
+  assert.equal(isLiteModel("gemini-3.5-flash-lite"), true);
+  assert.equal(isLiteModel("gemini-4-hydrogen"), false);
+});
+
+test("executeWithModelFallback switches free-tier models on 429/503/404 and respects cooldown", async () => {
+  const cooldowns = new Map();
+  const attempted = [];
+  let clock = 1000;
+
+  const first = await executeWithModelFallback({
+    models: ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash"],
+    cooldowns,
+    now: () => clock,
+    sleep: async () => {},
+    run: async (model) => {
+      attempted.push(model);
+      if (model === "gemini-3.8-flash") {
+        const err = new Error("429 RESOURCE_EXHAUSTED PerDay quota exceeded");
+        err.status = 429;
+        throw err;
+      }
+      if (model === "gemini-4-hydrogen") {
+        const err = new Error("503 UNAVAILABLE high demand");
+        err.status = 503;
+        throw err;
+      }
+      return { ok: true, model };
+    },
+  });
+
+  assert.equal(first.modelUsed, "gemini-3.6-flash");
+  assert.deepEqual(attempted, ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash"]);
+
+  // Next call shortly after should try healthy gemini-3.6-flash first before cooled-down models
+  const secondOrder = [];
+  clock += 1000;
+  const second = await executeWithModelFallback({
+    models: ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash"],
+    cooldowns,
+    now: () => clock,
+    sleep: async () => {},
+    run: async (model) => {
+      secondOrder.push(model);
+      return { ok: true, model };
+    },
+  });
+
+  assert.equal(second.modelUsed, "gemini-3.6-flash");
+  assert.deepEqual(secondOrder, ["gemini-3.6-flash"]);
+
+  // Auth errors fail immediately without trying fallbacks
+  const authAttempts = [];
+  await assert.rejects(
+    executeWithModelFallback({
+      models: ["gemini-3.8-flash", "gemini-4-hydrogen"],
+      cooldowns: new Map(),
+      sleep: async () => {},
+      run: async (model) => {
+        authAttempts.push(model);
+        const err = new Error("API_KEY_INVALID");
+        err.status = 401;
+        throw err;
+      },
+    }),
+    /API_KEY_INVALID/
+  );
+  assert.deepEqual(authAttempts, ["gemini-3.8-flash"]);
 });
